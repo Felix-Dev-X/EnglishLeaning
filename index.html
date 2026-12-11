@@ -10,7 +10,7 @@
 <body>
   <header class="topbar">
     <h1>📖 英语朗读翻译</h1>
-    <p class="subtitle">输入或拍照 · 逐句朗读 · 中英对照 · 点词查义</p>
+    <p class="subtitle">输入或拍照 · 中英互译 · 逐句朗读 · 点词查义</p>
   </header>
 
   <main class="container">
@@ -32,6 +32,14 @@
             <input type="file" accept="image/*" id="galleryInput" hidden />
           </label>
         </div>
+        <div class="ocr-lang">
+          <span>识别语言</span>
+          <div class="seg" id="ocrLangSeg">
+            <button data-lang="eng" class="active">英文</button>
+            <button data-lang="chi_sim">中文</button>
+            <button data-lang="eng+chi_sim">中英混合</button>
+          </div>
+        </div>
         <p class="hint">提示：尽量让文字水平、光线充足、对焦清晰，识别效果更好。也可以直接把图片拖到这里。</p>
         <div class="preview-wrap" id="previewWrap" hidden>
           <img id="preview" alt="待识别图片预览" />
@@ -44,7 +52,7 @@
 
       <div class="textarea-wrap">
         <textarea id="inputText" rows="7"
-          placeholder="在这里输入或粘贴英文……&#10;拍照识别的结果也会显示在这里，可以修改后再朗读/翻译。"></textarea>
+          placeholder="在这里输入或粘贴英文或中文……&#10;拍照识别的结果也会显示在这里，可以修改后再朗读/翻译。"></textarea>
         <div class="textarea-tools">
           <span id="charCount">0 字符</span>
           <div>
@@ -54,6 +62,16 @@
           </div>
         </div>
       </div>
+
+      <div class="dir-bar">
+        <span>翻译方向</span>
+        <div class="seg" id="dirSeg">
+          <button data-dir="auto" class="active">自动识别</button>
+          <button data-dir="en">英 → 中</button>
+          <button data-dir="zh">中 → 英</button>
+        </div>
+      </div>
+      <p class="hint dir-hint" id="dirHint"></p>
 
       <button class="btn primary big" id="goBtn">✨ 开始：分句 + 翻译</button>
     </section>
@@ -81,7 +99,7 @@
           <input type="checkbox" id="repeatOne" /> 单句循环
         </label>
         <label class="check">
-          <input type="checkbox" id="readZh" /> 读完英文再读中文
+          <input type="checkbox" id="readZh" /> 英文读完再读中文
         </label>
         <label class="check">
           <input type="checkbox" id="showZh" checked /> 显示译文
@@ -95,7 +113,7 @@
         <h2>中英对照</h2>
         <button class="link-btn" id="copyBtn">复制对照</button>
       </div>
-      <p class="hint">点击单词可查看释义和发音；点击句子前的 🔊 从该句开始朗读。</p>
+      <p class="hint">点击英文单词可查看释义和发音；点击句子前的 🔊 从该句开始朗读英文。</p>
       <ol class="sentences" id="sentences"></ol>
     </section>
   </main>
@@ -116,7 +134,7 @@
   <div class="toast" id="toast" hidden></div>
 
   <footer class="footer">
-    朗读使用浏览器自带语音；拍照识别在本机浏览器中完成（Tesseract.js）；翻译需联网。
+    朗读使用浏览器自带语音；拍照识别在本机浏览器中完成（Tesseract.js，支持中英文）；翻译需联网。
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>

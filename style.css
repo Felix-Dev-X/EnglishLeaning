@@ -214,7 +214,23 @@ textarea:focus { outline: 2px solid var(--primary-soft); border-color: var(--pri
 .zh { color: var(--muted); font-size: 0.95rem; margin-top: 3px; display: flex; gap: 6px; align-items: flex-start; }
 .zh.loading { font-style: italic; opacity: 0.7; }
 .zh-speak { border: 0; background: none; cursor: pointer; padding: 0; font-size: 0.85rem; opacity: 0.7; }
-.hide-zh .zh { display: none; }
+.hide-tr .tr { display: none; }
+
+/* 中文为原文时：中文在上、正常字号；英文译文在下 */
+.src-zh .zh { color: var(--text); font-size: 1.05rem; margin-top: 0; }
+.src-zh .en { color: var(--primary); font-size: 1rem; margin-top: 3px; }
+.en.loading { font-style: italic; opacity: 0.7; font-size: 0.95rem; }
+
+/* 分段选择器 */
+.seg { display: inline-flex; background: var(--bg); padding: 3px; border-radius: 9px; gap: 2px; flex-wrap: wrap; }
+.seg button {
+  border: 0; background: transparent; color: var(--muted);
+  padding: 6px 12px; border-radius: 7px; font-size: 0.88rem; cursor: pointer;
+}
+.seg button.active { background: var(--card); color: var(--primary); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+.dir-bar, .ocr-lang { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 0.9rem; margin-top: 12px; }
+.dir-bar > span, .ocr-lang > span { color: var(--muted); }
+.dir-hint { margin: 6px 0 0; min-height: 1.2em; }
 
 /* Word popup */
 .word-pop {

@@ -6,6 +6,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let toastTimer;
 function toast(msg, ms = 2200) {
@@ -16,23 +17,38 @@ function toast(msg, ms = 2200) {
   toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
 
-const SAMPLE = `The best way to learn a language is to use it every day. Read a short article in the morning, listen to it carefully, and repeat each sentence out loud. Don't worry about making mistakes. Mr. Brown, my old teacher, always said: "Practice makes progress, not perfection."`;
+const SAMPLE_EN = `The best way to learn a language is to use it every day. Read a short article in the morning, listen to it carefully, and repeat each sentence out loud. Don't worry about making mistakes. Mr. Brown, my old teacher, always said: "Practice makes progress, not perfection."`;
+const SAMPLE_ZH = `今天天气很好，我们去公园散步吧。学习英语最重要的是坚持，每天读一点，听一点，说一点。不要害怕犯错误！只要多练习，你一定会进步的。`;
+
+/* ============ 语言检测 ============ */
+const CJK = /[㐀-鿿豈-﫿]/g;
+
+/** 简单判断文本主要是中文还是英文 */
+function detectLang(text) {
+  const cjk = (text.match(CJK) || []).length;
+  const latin = (text.match(/[A-Za-z]/g) || []).length;
+  if (!cjk && !latin) return null;
+  // 一个汉字大约相当于一个英文单词（约 4~5 个字母）
+  return cjk * 3 >= latin ? 'zh' : 'en';
+}
 
 /* ============ 分句 ============ */
 const ABBR = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Mt|vs|etc|e\.g|i\.e|No|Fig|Inc|Ltd|Co|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)|\b[A-Z])\.\s*$/;
 
-function splitSentences(text) {
+function splitSentences(text, lang = 'en') {
   const out = [];
-  const paragraphs = text.split(/\n\s*\n|\n/).map((p) => p.trim()).filter(Boolean);
+  const paragraphs = text.split(/\n+/).map((p) => p.trim()).filter(Boolean);
   for (const p of paragraphs) {
     let parts;
     if (window.Intl && Intl.Segmenter) {
-      const seg = new Intl.Segmenter('en', { granularity: 'sentence' });
+      const seg = new Intl.Segmenter(lang, { granularity: 'sentence' });
       parts = Array.from(seg.segment(p), (s) => s.segment);
+    } else if (lang === 'zh') {
+      parts = p.match(/[^。！？!?]+(?:[。！？!?]+[”’」』）)]*|$)/g) || [p];
     } else {
       parts = p.match(/[^.!?]+(?:[.!?]+["'”’)\]]*|$)\s*/g) || [p];
     }
-    // 合并被缩写（Mr. / Dr. / e.g. 等）错误切开的句子
+    // 合并被缩写（Mr. / Dr. / e.g. 等）错误切开的英文句子
     const merged = [];
     for (const part of parts) {
       if (merged.length && ABBR.test(merged[merged.length - 1])) {
@@ -48,14 +64,13 @@ function splitSentences(text) {
 
 /* ============ 翻译 ============ */
 const GTX = 'https://translate.googleapis.com/translate_a/single';
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const LANG_CODE = { en: 'en', zh: 'zh-CN' };
 
 /** 调用免费翻译接口；偶尔会被限流（302/429），自动重试 */
-async function gtxTranslate(text, extra = '', tries = 3) {
+async function gtxTranslate(text, from, to, extra = '', tries = 3) {
   for (let k = 1; ; k++) {
     try {
-      const res = await fetch(`${GTX}?client=gtx&sl=en&tl=zh-CN&dt=t${extra}`, {
+      const res = await fetch(`${GTX}?client=gtx&sl=${LANG_CODE[from]}&tl=${LANG_CODE[to]}&dt=t${extra}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
         body: 'q=' + encodeURIComponent(text),
@@ -69,8 +84,8 @@ async function gtxTranslate(text, extra = '', tries = 3) {
   }
 }
 
-async function myMemoryTranslate(text) {
-  const url = `https://api.mymemory.translated.net/get?langpair=en|zh-CN&q=${encodeURIComponent(text.slice(0, 500))}`;
+async function myMemoryTranslate(text, from, to) {
+  const url = `https://api.mymemory.translated.net/get?langpair=${LANG_CODE[from]}|${LANG_CODE[to]}&q=${encodeURIComponent(text.slice(0, 500))}`;
   const res = await fetch(url);
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const data = await res.json();
@@ -78,22 +93,22 @@ async function myMemoryTranslate(text) {
   return data.responseData.translatedText;
 }
 
-async function translateText(text) {
+async function translateText(text, from, to) {
   try {
-    const data = await gtxTranslate(text);
+    const data = await gtxTranslate(text, from, to);
     return data[0].map((seg) => seg[0] || '').join('');
   } catch (e) {
     console.warn('gtx 翻译失败，尝试备用接口', e);
-    return myMemoryTranslate(text);
+    return myMemoryTranslate(text, from, to);
   }
 }
 
 /** 批量翻译句子：用换行拼接一次请求，按换行拆回；数量对不上时逐句翻译 */
-async function translateSentences(list, onEach) {
+async function translateSentences(list, from, to, onEach) {
   const batches = [];
   let cur = [], len = 0;
   list.forEach((s, i) => {
-    if (cur.length && len + s.length > 2500) { batches.push(cur); cur = []; len = 0; }
+    if (cur.length && len + s.length > 2000) { batches.push(cur); cur = []; len = 0; }
     cur.push(i); len += s.length + 1;
   });
   if (cur.length) batches.push(cur);
@@ -102,7 +117,7 @@ async function translateSentences(list, onEach) {
     let ok = false;
     try {
       const joined = idxs.map((i) => list[i]).join('\n');
-      const data = await gtxTranslate(joined);
+      const data = await gtxTranslate(joined, from, to);
       const lines = data[0].map((seg) => seg[0] || '').join('').split('\n');
       if (lines.length === idxs.length) {
         idxs.forEach((i, k) => onEach(i, lines[k].trim()));
@@ -117,7 +132,7 @@ async function translateSentences(list, onEach) {
       const worker = async () => {
         while (p < idxs.length) {
           const i = idxs[p++];
-          try { onEach(i, await translateText(list[i])); }
+          try { onEach(i, await translateText(list[i], from, to)); }
           catch { onEach(i, null); }
         }
       };
@@ -136,7 +151,7 @@ const wordCache = new Map();
 
 async function lookupWord(word) {
   if (wordCache.has(word)) return wordCache.get(word);
-  const data = await gtxTranslate(word, '&dt=bd');
+  const data = await gtxTranslate(word, 'en', 'zh', '&dt=bd');
   const result = {
     main: (data[0] || []).map((s) => s[0] || '').join(''),
     dict: (data[1] || []).map((d) => ({ pos: d[0], terms: (d[1] || []).slice(0, 6) })),
@@ -221,6 +236,11 @@ function speakSentence(i) {
   setTimeout(() => {
     if (my !== speech.token) return;
     const s = state.sentences[i];
+    if (!s.en) {
+      // 中译英时英文译文还没出来：跳过英文
+      afterEnglish(i, my);
+      return;
+    }
     const u = makeUtterance(s.en, 'en');
     u.onboundary = (e) => { if (my === speech.token && e.name !== 'sentence') highlightWord(i, e.charIndex); };
     u.onend = () => { if (my === speech.token) afterEnglish(i, my); };
@@ -287,11 +307,52 @@ if (synth && isDesktopChrome) {
 }
 
 /* ============ 渲染 ============ */
-const state = { sentences: [] };
+const state = {
+  sentences: [], // { en, zh }
+  src: 'en',     // 原文语言：'en' 英译中，'zh' 中译英
+  dir: 'auto',   // 用户选择的方向：auto / en / zh
+};
+
+const sentenceEl = (i) => $(`#sentences li[data-i="${i}"]`);
+
+/** 把英文句子渲染成可点击的单词 */
+function fillEnglish(el, text) {
+  el.innerHTML = '';
+  el.classList.remove('loading');
+  const re = /[A-Za-z]+(?:['’][A-Za-z]+)*/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+    const w = document.createElement('span');
+    w.className = 'w';
+    w.textContent = m[0];
+    w.dataset.start = m.index;
+    w.dataset.end = m.index + m[0].length;
+    el.appendChild(w);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+}
+
+/** 填充中文行（带朗读按钮） */
+function fillChinese(el, text, i) {
+  el.innerHTML = '';
+  el.classList.remove('loading');
+  const b = document.createElement('button');
+  b.className = 'zh-speak';
+  b.textContent = '🔈';
+  b.title = '朗读中文';
+  b.dataset.zh = i;
+  const span = document.createElement('span');
+  span.className = 'zh-text';
+  span.textContent = text;
+  el.append(b, span);
+}
 
 function renderSentences() {
   const ol = $('#sentences');
   ol.innerHTML = '';
+  ol.classList.toggle('src-zh', state.src === 'zh');
   state.sentences.forEach((s, i) => {
     const li = document.createElement('li');
     li.className = 'sentence';
@@ -305,57 +366,47 @@ function renderSentences() {
 
     const body = document.createElement('div');
     body.className = 's-body';
-
     const en = document.createElement('div');
     en.className = 'en';
-    const re = /[A-Za-z]+(?:['’][A-Za-z]+)*/g;
-    let last = 0, m;
-    while ((m = re.exec(s.en))) {
-      if (m.index > last) en.appendChild(document.createTextNode(s.en.slice(last, m.index)));
-      const w = document.createElement('span');
-      w.className = 'w';
-      w.textContent = m[0];
-      w.dataset.start = m.index;
-      w.dataset.end = m.index + m[0].length;
-      en.appendChild(w);
-      last = m.index + m[0].length;
-    }
-    if (last < s.en.length) en.appendChild(document.createTextNode(s.en.slice(last)));
-
     const zh = document.createElement('div');
-    zh.className = 'zh loading';
-    zh.innerHTML = '<span class="zh-text">翻译中…</span>';
+    zh.className = 'zh';
 
-    body.append(en, zh);
+    if (state.src === 'en') {
+      fillEnglish(en, s.en);
+      zh.classList.add('tr', 'loading');
+      zh.textContent = '翻译中…';
+      body.append(en, zh);
+    } else {
+      fillChinese(zh, s.zh, i);
+      en.classList.add('tr', 'loading');
+      en.textContent = 'Translating…';
+      body.append(zh, en);
+    }
     li.append(btn, body);
     ol.appendChild(li);
   });
 }
 
 function setTranslation(i, text) {
-  state.sentences[i].zh = text || '';
-  const li = $(`#sentences li[data-i="${i}"]`);
+  const s = state.sentences[i];
+  const li = sentenceEl(i);
+  const target = state.src === 'en' ? 'zh' : 'en';
+  s[target] = text || '';
   if (!li) return;
-  const zh = li.querySelector('.zh');
-  zh.classList.remove('loading');
-  zh.innerHTML = '';
-  const span = document.createElement('span');
-  span.className = 'zh-text';
-  span.textContent = text || '（翻译失败，请检查网络后重试）';
-  zh.appendChild(span);
-  if (text) {
-    const b = document.createElement('button');
-    b.className = 'zh-speak';
-    b.textContent = '🔈';
-    b.title = '朗读译文';
-    b.dataset.zh = i;
-    zh.prepend(b);
+  const el = li.querySelector('.' + target);
+  if (!text) {
+    el.classList.remove('loading');
+    el.textContent = '（翻译失败，请检查网络后重试）';
+  } else if (target === 'zh') {
+    fillChinese(el, text, i);
+  } else {
+    fillEnglish(el, text);
   }
 }
 
 function setActive(i) {
   document.querySelectorAll('.sentence.active').forEach((el) => el.classList.remove('active'));
-  const li = $(`#sentences li[data-i="${i}"]`);
+  const li = sentenceEl(i);
   if (li) {
     li.classList.add('active');
     const r = li.getBoundingClientRect();
@@ -366,11 +417,11 @@ function setActive(i) {
 }
 
 function highlightWord(i, charIndex) {
-  const li = $(`#sentences li[data-i="${i}"]`);
+  const li = sentenceEl(i);
   if (!li) return;
   li.querySelectorAll('.w.speaking').forEach((el) => el.classList.remove('speaking'));
   if (charIndex < 0) return;
-  for (const w of li.querySelectorAll('.w')) {
+  for (const w of li.querySelectorAll('.en .w')) {
     if (charIndex >= +w.dataset.start && charIndex < +w.dataset.end) { w.classList.add('speaking'); break; }
     if (+w.dataset.start > charIndex) { w.classList.add('speaking'); break; }
   }
@@ -382,13 +433,42 @@ function updatePlayerUI() {
   $('#nowLabel').textContent = n ? `第 ${Math.min(speech.idx + 1, n)} / ${n} 句` : '共 0 句';
 }
 
+/* ============ 翻译方向 ============ */
+function currentSrc() {
+  if (state.dir !== 'auto') return state.dir;
+  return detectLang($('#inputText').value) || 'en';
+}
+
+function updateDirHint() {
+  const text = $('#inputText').value.trim();
+  let msg = '';
+  if (state.dir === 'auto') {
+    const d = detectLang(text);
+    if (d === 'zh') msg = '检测到中文 → 将翻译成英文';
+    else if (d === 'en') msg = '检测到英文 → 将翻译成中文';
+    else msg = '会根据输入内容自动判断中译英还是英译中';
+  } else {
+    msg = state.dir === 'zh' ? '中文 → 英文（可朗读英文译文、点词查义）' : '英文 → 中文';
+  }
+  $('#dirHint').textContent = msg;
+}
+
+function setDir(dir) {
+  state.dir = dir;
+  store.set('dir', dir);
+  document.querySelectorAll('#dirSeg button').forEach((b) => b.classList.toggle('active', b.dataset.dir === dir));
+  updateDirHint();
+}
+
 /* ============ 开始处理 ============ */
 async function start() {
   const text = $('#inputText').value.trim();
-  if (!text) return toast('请先输入或拍照识别英文内容');
+  if (!text) return toast('请先输入或拍照识别要翻译的内容');
   stopPlayback();
 
-  state.sentences = splitSentences(text).map((en) => ({ en, zh: '' }));
+  state.src = currentSrc();
+  const tgt = state.src === 'en' ? 'zh' : 'en';
+  state.sentences = splitSentences(text, state.src).map((t) => (state.src === 'en' ? { en: t, zh: '' } : { en: '', zh: t }));
   speech.idx = 0;
   renderSentences();
   $('#playerCard').hidden = false;
@@ -399,9 +479,9 @@ async function start() {
   const goBtn = $('#goBtn');
   goBtn.disabled = true;
   goBtn.textContent = '⏳ 翻译中…';
-  const list = state.sentences.map((s) => s.en);
+  const list = state.sentences.map((s) => s[state.src]);
   try {
-    await translateSentences(list, setTranslation);
+    await translateSentences(list, state.src, tgt, setTranslation);
   } finally {
     goBtn.disabled = false;
     goBtn.textContent = '✨ 开始：分句 + 翻译';
@@ -409,28 +489,29 @@ async function start() {
 }
 
 /* ============ 拍照 OCR ============ */
-let ocrWorkerPromise = null;
+const ocrWorkers = new Map();
 let ocrProgressHandler = () => {};
 
 const OCR_STATUS = {
   'loading tesseract core': '加载识别引擎',
   'initializing tesseract': '初始化识别引擎',
   'initialized tesseract': '识别引擎就绪',
-  'loading language traineddata': '下载英文识别模型（首次较慢）',
+  'loading language traineddata': '下载识别模型（首次较慢）',
   'loaded language traineddata': '模型加载完成',
   'initializing api': '初始化',
   'initialized api': '准备识别',
   'recognizing text': '正在识别文字',
 };
 
-function getOcrWorker() {
+function getOcrWorker(lang) {
   if (!window.Tesseract) return Promise.reject(new Error('识别引擎未加载，请检查网络'));
-  if (!ocrWorkerPromise) {
-    ocrWorkerPromise = Tesseract.createWorker('eng', 1, {
+  if (!ocrWorkers.has(lang)) {
+    const p = Tesseract.createWorker(lang.split('+'), 1, {
       logger: (m) => ocrProgressHandler(m),
-    }).catch((e) => { ocrWorkerPromise = null; throw e; });
+    }).catch((e) => { ocrWorkers.delete(lang); throw e; });
+    ocrWorkers.set(lang, p);
   }
-  return ocrWorkerPromise;
+  return ocrWorkers.get(lang);
 }
 
 /** 把大图缩小到最长边 2000px，加快识别 */
@@ -456,16 +537,32 @@ function prepareImage(file) {
   });
 }
 
-/** 清理 OCR 结果：合并断行、连字符换行等 */
+const CJK_CHAR = '\\u3000-\\u303f\\u3400-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef';
+const RE_CJK_SPACE = new RegExp(`([${CJK_CHAR}])[ \\t]+(?=[${CJK_CHAR}])`, 'g');
+const RE_CJK_END = new RegExp(`[${CJK_CHAR}]$`);
+const RE_CJK_START = new RegExp(`^[${CJK_CHAR}]`);
+
+/** 清理 OCR 结果：合并断行、连字符换行，去掉汉字之间多余的空格 */
 function cleanOcrText(t) {
   return t
     .replace(/\r/g, '')
+    .replace(RE_CJK_SPACE, '$1')
+    .replace(RE_CJK_SPACE, '$1')               // 再跑一次处理相邻重叠
     .replace(/(\w)-\n(\w)/g, '$1$2')          // exam-\nple → example
     .split(/\n\s*\n/)                           // 空行 = 段落
-    .map((p) => p.replace(/\s*\n\s*/g, ' ').replace(/[ \t]+/g, ' ').trim())
+    .map((p) => p.split('\n').map((l) => l.trim()).filter(Boolean)
+      .reduce((acc, line) => {
+        if (!acc) return line;
+        // 中文行之间直接相连，英文行之间加空格
+        const glue = RE_CJK_END.test(acc) || RE_CJK_START.test(line) ? '' : ' ';
+        return acc + glue + line;
+      }, '')
+      .replace(/[ \t]+/g, ' ').trim())
     .filter(Boolean)
     .join('\n\n');
 }
+
+let ocrLang = 'eng';
 
 async function handleImage(file) {
   if (!file || !file.type.startsWith('image/')) return toast('请选择图片文件');
@@ -488,12 +585,12 @@ async function handleImage(file) {
   };
 
   try {
-    const [worker, canvas] = await Promise.all([getOcrWorker(), prepareImage(file)]);
+    const [worker, canvas] = await Promise.all([getOcrWorker(ocrLang), prepareImage(file)]);
     const { data } = await worker.recognize(canvas);
     const text = cleanOcrText(data.text || '');
     fill.style.width = '100%';
     if (!text) {
-      status.textContent = '没有识别到文字，换一张更清晰的照片试试';
+      status.textContent = '没有识别到文字，换一张更清晰的照片试试，或检查“识别语言”是否选对';
       return;
     }
     status.textContent = `识别完成（置信度 ${Math.round(data.confidence)}%），可在下方修改后点“开始”`;
@@ -504,6 +601,12 @@ async function handleImage(file) {
     console.error(e);
     status.textContent = '识别失败：' + (e.message || e);
   }
+}
+
+function setOcrLang(lang) {
+  ocrLang = lang;
+  store.set('ocrLang', lang);
+  document.querySelectorAll('#ocrLangSeg button').forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
 }
 
 /* ============ 单词弹窗 ============ */
@@ -548,17 +651,32 @@ function onInput() {
   const v = $('#inputText').value;
   $('#charCount').textContent = `${v.length} 字符`;
   store.set('text', v);
+  updateDirHint();
 }
 
 function init() {
   document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+
+  // 翻译方向
+  document.querySelectorAll('#dirSeg button').forEach((b) => b.addEventListener('click', () => setDir(b.dataset.dir)));
+  state.dir = store.get('dir', 'auto');
+  setDir(state.dir);
+
+  // 识别语言
+  document.querySelectorAll('#ocrLangSeg button').forEach((b) => b.addEventListener('click', () => setOcrLang(b.dataset.lang)));
+  setOcrLang(store.get('ocrLang', 'eng'));
 
   const input = $('#inputText');
   input.value = store.get('text', '');
   input.addEventListener('input', onInput);
   onInput();
 
-  $('#sampleBtn').onclick = () => { input.value = SAMPLE; onInput(); };
+  $('#sampleBtn').onclick = () => {
+    // 选了“中→英”给中文示例；否则在中英示例之间切换
+    const useZh = state.dir === 'zh' || (state.dir === 'auto' && input.value === SAMPLE_EN);
+    input.value = useZh ? SAMPLE_ZH : SAMPLE_EN;
+    onInput();
+  };
   $('#clearBtn').onclick = () => { input.value = ''; onInput(); input.focus(); };
   $('#pasteBtn').onclick = async () => {
     try {
@@ -607,15 +725,15 @@ function init() {
 
   $('#voiceSelect').addEventListener('change', () => { pickVoice(); store.set('voice', $('#voiceSelect').value); });
 
+  const applyShowTr = () => $('#sentences').classList.toggle('hide-tr', !$('#showZh').checked);
   ['repeatOne', 'readZh', 'showZh'].forEach((id) => {
     const el = $('#' + id);
     el.checked = store.get(id, el.checked);
-    el.addEventListener('change', () => { store.set(id, el.checked); applyShowZh(); });
+    el.addEventListener('change', () => { store.set(id, el.checked); applyShowTr(); });
   });
-  const applyShowZh = () => $('#sentences').classList.toggle('hide-zh', !$('#showZh').checked);
-  applyShowZh();
+  applyShowTr();
 
-  // 句子列表：点击句子🔊 / 单词 / 译文🔈
+  // 句子列表：点击句子🔊 / 单词 / 中文🔈
   $('#sentences').addEventListener('click', (e) => {
     const t = e.target;
     if (t.classList.contains('s-play')) {
@@ -630,7 +748,8 @@ function init() {
   });
 
   $('#copyBtn').onclick = async () => {
-    const text = state.sentences.map((s) => `${s.en}\n${s.zh}`).join('\n\n');
+    const [a, b] = state.src === 'en' ? ['en', 'zh'] : ['zh', 'en'];
+    const text = state.sentences.map((s) => `${s[a]}\n${s[b]}`).join('\n\n');
     try { await navigator.clipboard.writeText(text); toast('已复制中英对照'); }
     catch { toast('复制失败'); }
   };

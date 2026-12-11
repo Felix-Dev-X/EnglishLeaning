@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#2f6fed" />
+  <title>英语朗读翻译</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>📖 英语朗读翻译</h1>
+    <p class="subtitle">输入或拍照 · 逐句朗读 · 中英对照 · 点词查义</p>
+  </header>
+
+  <main class="container">
+    <!-- 输入区 -->
+    <section class="card">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="text" role="tab">⌨️ 文字输入</button>
+        <button class="tab" data-tab="photo" role="tab">📷 拍照识别</button>
+      </div>
+
+      <div class="tab-panel" id="panel-photo" hidden>
+        <div class="photo-actions">
+          <label class="btn primary">
+            📷 拍照
+            <input type="file" accept="image/*" capture="environment" id="cameraInput" hidden />
+          </label>
+          <label class="btn">
+            🖼️ 从相册选择
+            <input type="file" accept="image/*" id="galleryInput" hidden />
+          </label>
+        </div>
+        <p class="hint">提示：尽量让文字水平、光线充足、对焦清晰，识别效果更好。也可以直接把图片拖到这里。</p>
+        <div class="preview-wrap" id="previewWrap" hidden>
+          <img id="preview" alt="待识别图片预览" />
+        </div>
+        <div class="progress" id="ocrProgress" hidden>
+          <div class="progress-bar"><div class="progress-fill" id="ocrFill"></div></div>
+          <span id="ocrStatus">准备中…</span>
+        </div>
+      </div>
+
+      <div class="textarea-wrap">
+        <textarea id="inputText" rows="7"
+          placeholder="在这里输入或粘贴英文……&#10;拍照识别的结果也会显示在这里，可以修改后再朗读/翻译。"></textarea>
+        <div class="textarea-tools">
+          <span id="charCount">0 字符</span>
+          <div>
+            <button class="link-btn" id="sampleBtn">示例</button>
+            <button class="link-btn" id="pasteBtn">粘贴</button>
+            <button class="link-btn" id="clearBtn">清空</button>
+          </div>
+        </div>
+      </div>
+
+      <button class="btn primary big" id="goBtn">✨ 开始：分句 + 翻译</button>
+    </section>
+
+    <!-- 朗读设置 -->
+    <section class="card" id="playerCard" hidden>
+      <div class="player">
+        <button class="btn primary round" id="playBtn" title="播放/暂停">▶</button>
+        <button class="btn round" id="stopBtn" title="停止">■</button>
+        <button class="btn round" id="prevBtn" title="上一句">⏮</button>
+        <button class="btn round" id="nextBtn" title="下一句">⏭</button>
+        <span class="now" id="nowLabel">共 0 句</span>
+      </div>
+
+      <div class="settings">
+        <label>
+          <span>发音</span>
+          <select id="voiceSelect"><option value="">系统默认英语发音</option></select>
+        </label>
+        <label>
+          <span>语速 <b id="rateVal">1.0</b>x</span>
+          <input type="range" id="rate" min="0.5" max="1.5" step="0.1" value="1" />
+        </label>
+        <label class="check">
+          <input type="checkbox" id="repeatOne" /> 单句循环
+        </label>
+        <label class="check">
+          <input type="checkbox" id="readZh" /> 读完英文再读中文
+        </label>
+        <label class="check">
+          <input type="checkbox" id="showZh" checked /> 显示译文
+        </label>
+      </div>
+    </section>
+
+    <!-- 中英对照 -->
+    <section class="card" id="resultCard" hidden>
+      <div class="result-head">
+        <h2>中英对照</h2>
+        <button class="link-btn" id="copyBtn">复制对照</button>
+      </div>
+      <p class="hint">点击单词可查看释义和发音；点击句子前的 🔊 从该句开始朗读。</p>
+      <ol class="sentences" id="sentences"></ol>
+    </section>
+  </main>
+
+  <!-- 单词弹窗 -->
+  <div class="word-pop" id="wordPop" hidden>
+    <div class="word-pop-head">
+      <b id="popWord"></b>
+      <button class="link-btn" id="popClose" aria-label="关闭">✕</button>
+    </div>
+    <div id="popBody" class="word-pop-body">查询中…</div>
+    <div class="word-pop-actions">
+      <button class="btn small" id="popSpeak">🔊 发音</button>
+      <button class="btn small" id="popSlow">🐢 慢读</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <footer class="footer">
+    朗读使用浏览器自带语音；拍照识别在本机浏览器中完成（Tesseract.js）；翻译需联网。
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>

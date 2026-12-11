@@ -161,20 +161,32 @@ async function lookupWord(word) {
 }
 
 /* ============ 语音朗读 ============ */
-const synth = window.speechSynthesis;
+/*
+ * 两种朗读引擎：
+ *  - 本机语音：浏览器自带的 speechSynthesis（Chrome / Safari / Edge 等）
+ *  - 在线语音：播放在线 TTS 音频。微信、QQ 等 App 内置浏览器没有 speechSynthesis，自动用它
+ */
+const synth = window.speechSynthesis || null;
+const ONLINE_VOICES = [
+  ['en-US', '美式发音'],
+  ['en-GB', '英式发音'],
+  ['en-AU', '澳式发音'],
+  ['en-IN', '印度口音'],
+];
 const speech = {
-  voices: [],
-  enVoice: null,
-  zhVoice: null,
+  voices: [],    // 本机英文语音
+  zhVoice: null, // 本机中文语音
+  choice: 'online:en-US', // 当前选择：'online:<lang>' 或本机语音的 voiceURI
   playing: false,
   idx: 0,
   token: 0,
 };
 
+const isOnlineChoice = () => speech.choice.startsWith('online:');
+const browserEnVoice = () => speech.voices.find((v) => v.voiceURI === speech.choice) || null;
+
 function loadVoices() {
-  if (!synth) return;
-  const all = synth.getVoices();
-  if (!all.length) return;
+  const all = synth ? synth.getVoices() : [];
   const rank = (v) => {
     let r = 0;
     if (/^en[-_]US/i.test(v.lang)) r -= 3;
@@ -188,82 +200,169 @@ function loadVoices() {
 
   const sel = $('#voiceSelect');
   sel.innerHTML = '';
-  if (!speech.voices.length) {
-    sel.add(new Option('系统默认英语发音', ''));
+  if (speech.voices.length) {
+    const g = document.createElement('optgroup');
+    g.label = '本机语音（可逐词高亮，无需联网）';
+    speech.voices.forEach((v) => g.appendChild(new Option(`${v.name} (${v.lang})`, v.voiceURI)));
+    sel.appendChild(g);
   }
-  speech.voices.forEach((v) => sel.add(new Option(`${v.name} (${v.lang})`, v.voiceURI)));
+  const g2 = document.createElement('optgroup');
+  g2.label = '在线语音（需联网，任何浏览器可用）';
+  ONLINE_VOICES.forEach(([lang, name]) => g2.appendChild(new Option(`🌐 ${name}`, 'online:' + lang)));
+  sel.appendChild(g2);
+
+  // 优先用用户保存的选择；否则有本机英文语音就用本机，没有就用在线语音
   const saved = store.get('voice', '');
-  if (saved && speech.voices.some((v) => v.voiceURI === saved)) sel.value = saved;
-  pickVoice();
+  const valid = (v) => v && Array.from(sel.options).some((o) => o.value === v);
+  speech.choice = valid(saved) ? saved : (speech.voices[0] ? speech.voices[0].voiceURI : 'online:en-US');
+  sel.value = speech.choice;
 }
 
-function pickVoice() {
-  const uri = $('#voiceSelect').value;
-  speech.enVoice = speech.voices.find((v) => v.voiceURI === uri) || speech.voices[0] || null;
+/* ---- 在线 TTS ---- */
+const player = new Audio();
+player.preload = 'auto';
+
+function onlineSources(text, lang) {
+  const q = encodeURIComponent(text);
+  const list = [`https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${lang}&q=${q}`];
+  if (lang.startsWith('en')) list.push(`https://dict.youdao.com/dictvoice?audio=${q}&type=${lang === 'en-GB' ? 1 : 2}`);
+  return list;
 }
 
-function makeUtterance(text, lang, rate) {
-  const u = new SpeechSynthesisUtterance(text);
-  if (lang === 'zh') {
-    if (speech.zhVoice) u.voice = speech.zhVoice;
-    u.lang = speech.zhVoice ? speech.zhVoice.lang : 'zh-CN';
-    u.rate = 1;
-  } else {
-    if (speech.enVoice) u.voice = speech.enVoice;
-    u.lang = speech.enVoice ? speech.enVoice.lang : 'en-US';
-    u.rate = rate ?? parseFloat($('#rate').value);
+/** 在线接口单次最多约 200 字符，长句按标点/空格切成小段 */
+function chunkText(text, max = 180) {
+  const out = [];
+  let rest = text.trim();
+  while (rest.length > max) {
+    const head = rest.slice(0, max);
+    let cut = Math.max(head.lastIndexOf('. '), head.lastIndexOf('; '), head.lastIndexOf(', '),
+      head.lastIndexOf('。'), head.lastIndexOf('，'), head.lastIndexOf('；'));
+    if (cut < max * 0.4) cut = head.lastIndexOf(' ');
+    if (cut < max * 0.4) cut = max - 1;
+    out.push(rest.slice(0, cut + 1).trim());
+    rest = rest.slice(cut + 1).trim();
   }
-  return u;
+  if (rest) out.push(rest);
+  return out;
 }
+
+let ttsJob = 0;
+
+function ttsCancel() {
+  ttsJob++;
+  if (synth) synth.cancel();
+  player.onended = player.onerror = null;
+  player.pause();
+}
+
+function playOnline(my, text, lang, rate, onend, onfail) {
+  const chunks = chunkText(text);
+  let k = 0;
+  const playChunk = (srcIdx) => {
+    if (my !== ttsJob) return;
+    if (k >= chunks.length) { onend(); return; }
+    const sources = onlineSources(chunks[k], lang);
+    if (srcIdx >= sources.length) { onfail('network'); return; }
+    let settled = false; // error 事件和 play() 失败可能同时触发，只处理一次
+    const next = () => { if (!settled) { settled = true; playChunk(srcIdx + 1); } }; // 换下一个音源重试
+    player.onended = () => { if (my === ttsJob && !settled) { settled = true; k++; playChunk(0); } };
+    player.onerror = () => { if (my === ttsJob) next(); };
+    player.src = sources[srcIdx];
+    player.defaultPlaybackRate = player.playbackRate = rate;
+    const p = player.play();
+    if (p && p.catch) {
+      p.catch((e) => {
+        if (my !== ttsJob) return;
+        if (e.name === 'NotAllowedError') { if (!settled) { settled = true; onfail('not-allowed'); } }
+        else if (e.name !== 'AbortError') next();
+      });
+    }
+  };
+  playChunk(0);
+}
+
+/**
+ * 朗读一段文本（会先打断正在读的内容）
+ * lang: 'en' | 'zh'；handlers: { onend, onerror, onboundary }
+ */
+function ttsSpeak(text, lang, rate, h = {}) {
+  ttsCancel();
+  const my = ttsJob;
+  const done = () => { if (my === ttsJob && h.onend) h.onend(); };
+  const fail = (err) => {
+    if (my !== ttsJob) return;
+    if (err === 'not-allowed') toast('浏览器阻止了自动播放，请再点一次播放');
+    else toast('在线朗读失败，请检查网络');
+    if (h.onerror) h.onerror(err);
+  };
+
+  const enVoice = browserEnVoice();
+  const useBrowser = synth && (lang === 'zh' ? (!isOnlineChoice() && speech.zhVoice) : enVoice);
+  const onlineLang = lang === 'zh' ? 'zh-CN' : (isOnlineChoice() ? speech.choice.slice(7) : 'en-US');
+
+  if (!useBrowser) {
+    playOnline(my, text, onlineLang, lang === 'zh' ? 1 : rate, done, fail);
+    return;
+  }
+
+  const u = new SpeechSynthesisUtterance(text);
+  const v = lang === 'zh' ? speech.zhVoice : enVoice;
+  u.voice = v;
+  u.lang = v.lang;
+  u.rate = lang === 'zh' ? 1 : rate;
+  u.onboundary = (e) => { if (my === ttsJob && h.onboundary) h.onboundary(e); };
+  u.onend = done;
+  u.onerror = (e) => {
+    if (my !== ttsJob || e.error === 'interrupted' || e.error === 'canceled') return;
+    console.warn('本机语音失败，改用在线语音', e.error);
+    playOnline(my, text, onlineLang, u.rate, done, fail);
+  };
+  // 部分 Chrome 版本 cancel 后立即 speak 会被吞掉；正在读时稍等一下再读
+  if (synth.speaking || synth.pending) setTimeout(() => { if (my === ttsJob) synth.speak(u); }, 80);
+  else synth.speak(u);
+}
+
+const currentRate = () => parseFloat($('#rate').value);
 
 /** 朗读一段独立文本（单词、译文），会打断当前播放 */
 function speakOnce(text, lang = 'en', rate) {
-  if (!synth) return toast('当前浏览器不支持语音朗读');
   stopPlayback();
-  synth.cancel();
-  setTimeout(() => synth.speak(makeUtterance(text, lang, rate)), 50);
+  ttsSpeak(text, lang, rate ?? currentRate());
 }
 
 function speakSentence(i) {
-  if (!synth) return toast('当前浏览器不支持语音朗读');
   const my = ++speech.token;
-  synth.cancel();
   speech.idx = i;
   speech.playing = true;
   updatePlayerUI();
   setActive(i);
 
-  setTimeout(() => {
-    if (my !== speech.token) return;
-    const s = state.sentences[i];
-    if (!s.en) {
-      // 中译英时英文译文还没出来：跳过英文
-      afterEnglish(i, my);
-      return;
-    }
-    const u = makeUtterance(s.en, 'en');
-    u.onboundary = (e) => { if (my === speech.token && e.name !== 'sentence') highlightWord(i, e.charIndex); };
-    u.onend = () => { if (my === speech.token) afterEnglish(i, my); };
-    u.onerror = (e) => {
-      if (my !== speech.token || e.error === 'interrupted' || e.error === 'canceled') return;
-      console.warn('speech error', e.error);
-      afterEnglish(i, my);
-    };
-    synth.speak(u);
-  }, 60);
+  const s = state.sentences[i];
+  if (!s.en) {
+    // 中译英时英文译文还没出来：跳过英文
+    ttsCancel();
+    afterEnglish(i, my);
+    return;
+  }
+  ttsSpeak(s.en, 'en', currentRate(), {
+    onboundary: (e) => { if (my === speech.token && e.name !== 'sentence') highlightWord(i, e.charIndex); },
+    onend: () => { if (my === speech.token) afterEnglish(i, my); },
+    onerror: (err) => {
+      if (my !== speech.token) return;
+      if (err === 'not-allowed') stopPlayback();
+      else afterEnglish(i, my);
+    },
+  });
 }
 
 function afterEnglish(i, my) {
   highlightWord(i, -1);
   const zh = state.sentences[i].zh;
   if ($('#readZh').checked && zh) {
-    const u = makeUtterance(zh, 'zh');
-    u.onend = () => { if (my === speech.token) advance(i); };
-    u.onerror = (e) => {
-      if (my !== speech.token || e.error === 'interrupted' || e.error === 'canceled') return;
-      advance(i);
-    };
-    synth.speak(u);
+    ttsSpeak(zh, 'zh', 1, {
+      onend: () => { if (my === speech.token) advance(i); },
+      onerror: () => { if (my === speech.token) stopPlayback(); },
+    });
   } else {
     advance(i);
   }
@@ -284,7 +383,7 @@ function advance(i) {
 function stopPlayback() {
   speech.token++;
   speech.playing = false;
-  if (synth) synth.cancel();
+  ttsCancel();
   highlightWord(speech.idx, -1);
   updatePlayerUI();
 }
@@ -723,7 +822,7 @@ function init() {
   $('#rateVal').textContent = (+rate.value).toFixed(1);
   rate.addEventListener('input', () => { $('#rateVal').textContent = (+rate.value).toFixed(1); store.set('rate', rate.value); });
 
-  $('#voiceSelect').addEventListener('change', () => { pickVoice(); store.set('voice', $('#voiceSelect').value); });
+  $('#voiceSelect').addEventListener('change', () => { speech.choice = $('#voiceSelect').value; store.set('voice', speech.choice); });
 
   const applyShowTr = () => $('#sentences').classList.toggle('hide-tr', !$('#showZh').checked);
   ['repeatOne', 'readZh', 'showZh'].forEach((id) => {
@@ -767,11 +866,10 @@ function init() {
   });
 
   // 语音列表
+  loadVoices();
   if (synth) {
-    loadVoices();
-    synth.addEventListener?.('voiceschanged', loadVoices);
-  } else {
-    toast('当前浏览器不支持语音朗读，建议使用 Chrome / Safari / Edge', 4000);
+    if (synth.addEventListener) synth.addEventListener('voiceschanged', loadVoices);
+    else synth.onvoiceschanged = loadVoices;
   }
 }
 

@@ -63,99 +63,152 @@ function splitSentences(text, lang = 'en') {
 }
 
 /* ============ 翻译 ============ */
-const GTX = 'https://translate.googleapis.com/translate_a/single';
+/*
+ * 只用中国大陆可直接访问的服务（不使用 Google）：
+ *  1. 腾讯交互翻译 TranSmart（支持批量，质量好）
+ *  2. MyMemory（备用；按访问者 IP 每天约 5000 字符免费额度）
+ * 某个服务失败后，3 分钟内跳过它，直接用下一个。
+ */
 const LANG_CODE = { en: 'en', zh: 'zh-CN' };
 
-/** 调用免费翻译接口；偶尔会被限流（302/429），自动重试 */
-async function gtxTranslate(text, from, to, extra = '', tries = 3) {
-  for (let k = 1; ; k++) {
-    try {
-      const res = await fetch(`${GTX}?client=gtx&sl=${LANG_CODE[from]}&tl=${LANG_CODE[to]}&dt=t${extra}`, {
+function decodeEntities(s) {
+  const t = document.createElement('textarea');
+  t.innerHTML = s;
+  return t.value;
+}
+
+function clientKey() {
+  let k = store.get('tmKey', '');
+  if (!k) {
+    const rnd = (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
+    k = `browser-web-${rnd}-${Date.now()}`;
+    store.set('tmKey', k);
+  }
+  return k;
+}
+
+/** 在指定毫秒内没有响应就放弃（中国大陆网络下某些服务可能连不上） */
+async function fetchWithTimeout(url, opts = {}, ms = 12000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...opts, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const PROVIDERS = [
+  {
+    id: 'transmart',
+    name: '腾讯交互翻译',
+    maxBatchChars: 2000,
+    async translate(list, from, to) {
+      const res = await fetchWithTimeout('https://transmart.qq.com/api/imt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-        body: 'q=' + encodeURIComponent(text),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          header: { fn: 'auto_translation', client_key: clientKey() },
+          type: 'plain',
+          model_category: 'normal',
+          source: { lang: from, text_list: list },
+          target: { lang: to },
+        }),
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
-      return await res.json();
+      const data = await res.json();
+      const out = data.auto_translation;
+      if (!Array.isArray(out) || out.length !== list.length) throw new Error('TranSmart: unexpected response');
+      return out.map((s) => String(s).trim());
+    },
+  },
+  {
+    id: 'mymemory',
+    name: 'MyMemory',
+    maxBatchChars: 1500,
+    async translate(list, from, to) {
+      const one = async (text) => {
+        const parts = chunkText(text, 450);
+        const outs = [];
+        for (const p of parts) {
+          const url = `https://api.mymemory.translated.net/get?langpair=${LANG_CODE[from]}|${LANG_CODE[to]}&q=${encodeURIComponent(p)}`;
+          const res = await fetchWithTimeout(url);
+          const data = await res.json();
+          if (data.responseStatus == 429 || /MYMEMORY WARNING/.test(data.responseData?.translatedText || '')) {
+            throw new Error('今日免费翻译额度已用完');
+          }
+          if (data.responseStatus != 200) throw new Error(data.responseDetails || 'MyMemory error');
+          outs.push(decodeEntities(data.responseData.translatedText));
+        }
+        return outs.join(to === 'zh' ? '' : ' ');
+      };
+      // 逐句请求，并发 3
+      const out = new Array(list.length);
+      let p = 0;
+      const worker = async () => { while (p < list.length) { const i = p++; out[i] = await one(list[i]); } };
+      await Promise.all([worker(), worker(), worker()]);
+      return out;
+    },
+  },
+];
+const providerDownUntil = new Map(); // id -> 时间戳
+const providerError = new Map();     // id -> 最近一次错误
+let lastProvider = null;
+
+/** 依次尝试各个翻译服务，返回与 list 一一对应的译文 */
+async function translateBatch(list, from, to) {
+  const now = Date.now();
+  let usable = PROVIDERS.filter((p) => (providerDownUntil.get(p.id) || 0) <= now);
+  if (!usable.length) usable = PROVIDERS; // 全部暂停时再全部试一次
+  for (const p of usable) {
+    try {
+      const out = await p.translate(list, from, to);
+      lastProvider = p;
+      providerDownUntil.delete(p.id);
+      return out;
     } catch (e) {
-      if (k >= tries) throw e;
-      await sleep(400 * k);
+      console.warn(`${p.name} 翻译失败`, e);
+      providerError.set(p.id, e);
+      providerDownUntil.set(p.id, Date.now() + 3 * 60 * 1000);
     }
   }
+  const msg = PROVIDERS.map((p) => {
+    const e = providerError.get(p.id);
+    const reason = !e ? '' : e.name === 'AbortError' ? '连接超时' : e instanceof TypeError ? '无法连接' : e.message;
+    return `${p.name}：${reason}`;
+  }).join('；');
+  throw new Error(msg);
 }
 
-async function myMemoryTranslate(text, from, to) {
-  const url = `https://api.mymemory.translated.net/get?langpair=${LANG_CODE[from]}|${LANG_CODE[to]}&q=${encodeURIComponent(text.slice(0, 500))}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  const data = await res.json();
-  if (data.responseStatus !== 200) throw new Error(data.responseDetails || 'MyMemory error');
-  return data.responseData.translatedText;
-}
-
-async function translateText(text, from, to) {
-  try {
-    const data = await gtxTranslate(text, from, to);
-    return data[0].map((seg) => seg[0] || '').join('');
-  } catch (e) {
-    console.warn('gtx 翻译失败，尝试备用接口', e);
-    return myMemoryTranslate(text, from, to);
-  }
-}
-
-/** 批量翻译句子：用换行拼接一次请求，按换行拆回；数量对不上时逐句翻译 */
+/** 分批翻译句子，每批完成就回调显示 */
 async function translateSentences(list, from, to, onEach) {
   const batches = [];
   let cur = [], len = 0;
   list.forEach((s, i) => {
-    if (cur.length && len + s.length > 2000) { batches.push(cur); cur = []; len = 0; }
+    if (cur.length && (len + s.length > 1500 || cur.length >= 20)) { batches.push(cur); cur = []; len = 0; }
     cur.push(i); len += s.length + 1;
   });
   if (cur.length) batches.push(cur);
 
+  let error = null;
   for (const idxs of batches) {
-    let ok = false;
     try {
-      const joined = idxs.map((i) => list[i]).join('\n');
-      const data = await gtxTranslate(joined, from, to);
-      const lines = data[0].map((seg) => seg[0] || '').join('').split('\n');
-      if (lines.length === idxs.length) {
-        idxs.forEach((i, k) => onEach(i, lines[k].trim()));
-        ok = true;
-      }
+      const out = await translateBatch(idxs.map((i) => list[i]), from, to);
+      idxs.forEach((i, k) => onEach(i, out[k]));
     } catch (e) {
-      console.warn('批量翻译失败', e);
-    }
-    if (!ok) {
-      // 逐句翻译，并发 3
-      let p = 0;
-      const worker = async () => {
-        while (p < idxs.length) {
-          const i = idxs[p++];
-          try { onEach(i, await translateText(list[i], from, to)); }
-          catch { onEach(i, null); }
-        }
-      };
-      await Promise.all([worker(), worker(), worker()]);
+      error = e;
+      idxs.forEach((i) => onEach(i, null));
     }
   }
+  if (error) toast('翻译失败：' + (error.message || error), 4000);
 }
 
-const POS_ZH = {
-  noun: 'n. 名词', verb: 'v. 动词', adjective: 'adj. 形容词', adverb: 'adv. 副词',
-  pronoun: 'pron. 代词', preposition: 'prep. 介词', conjunction: 'conj. 连词',
-  interjection: 'int. 感叹词', article: 'art. 冠词', abbreviation: 'abbr. 缩写',
-  prefix: '前缀', suffix: '后缀', phrase: '短语', 'auxiliary verb': 'aux. 助动词',
-};
 const wordCache = new Map();
 
 async function lookupWord(word) {
   if (wordCache.has(word)) return wordCache.get(word);
-  const data = await gtxTranslate(word, 'en', 'zh', '&dt=bd');
-  const result = {
-    main: (data[0] || []).map((s) => s[0] || '').join(''),
-    dict: (data[1] || []).map((d) => ({ pos: d[0], terms: (d[1] || []).slice(0, 6) })),
-  };
+  const [main] = await translateBatch([word], 'en', 'zh');
+  const result = { main };
   wordCache.set(word, result);
   return result;
 }
@@ -164,14 +217,13 @@ async function lookupWord(word) {
 /*
  * 两种朗读引擎：
  *  - 本机语音：浏览器自带的 speechSynthesis（Chrome / Safari / Edge 等）
- *  - 在线语音：播放在线 TTS 音频。微信、QQ 等 App 内置浏览器没有 speechSynthesis，自动用它
+ *  - 在线语音：播放在线 TTS 音频（百度翻译发音；单词优先用有道词典发音，中国大陆可直接访问）。
+ *    微信、QQ 等 App 内置浏览器没有 speechSynthesis，自动用它
  */
 const synth = window.speechSynthesis || null;
 const ONLINE_VOICES = [
   ['en-US', '美式发音'],
   ['en-GB', '英式发音'],
-  ['en-AU', '澳式发音'],
-  ['en-IN', '印度口音'],
 ];
 const speech = {
   voices: [],    // 本机英文语音
@@ -191,8 +243,9 @@ function loadVoices() {
     let r = 0;
     if (/^en[-_]US/i.test(v.lang)) r -= 3;
     else if (/^en[-_]GB/i.test(v.lang)) r -= 2;
-    if (/natural|neural|google|samantha|daniel|enhanced|premium/i.test(v.name)) r -= 2;
-    if (v.localService) r -= 0.5;
+    if (/natural|neural|samantha|daniel|enhanced|premium/i.test(v.name)) r -= 2;
+    // 需要联网的语音（如 Chrome 的 "Google US English"）在中国大陆可能读不出来，排到最后
+    if (!v.localService) r += 10;
     return r;
   };
   speech.voices = all.filter((v) => /^en/i.test(v.lang)).sort((a, b) => rank(a) - rank(b));
@@ -222,10 +275,20 @@ function loadVoices() {
 const player = new Audio();
 player.preload = 'auto';
 
+/**
+ * 在线发音地址（按顺序尝试）。lang: 'en-US' | 'en-GB' | 'zh-CN'
+ * 页面设置了 no-referrer：这两个接口都会拒绝带其他网站 Referer 的请求
+ */
 function onlineSources(text, lang) {
   const q = encodeURIComponent(text);
-  const list = [`https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${lang}&q=${q}`];
-  if (lang.startsWith('en')) list.push(`https://dict.youdao.com/dictvoice?audio=${q}&type=${lang === 'en-GB' ? 1 : 2}`);
+  const list = [];
+  const isWord = /^[A-Za-z]+(?:['’-][A-Za-z]+)*$/.test(text.trim());
+  if (lang.startsWith('en') && isWord) {
+    // 单词：有道词典真人发音更标准（type=1 英式，type=2 美式）
+    list.push(`https://dict.youdao.com/dictvoice?audio=${q}&type=${lang === 'en-GB' ? 1 : 2}`);
+  }
+  const lan = lang === 'zh-CN' ? 'zh' : lang === 'en-GB' ? 'uk' : 'en';
+  list.push(`https://fanyi.baidu.com/gettts?lan=${lan}&text=${q}&spd=${lan === 'zh' ? 5 : 3}&source=web`);
   return list;
 }
 
@@ -579,8 +642,10 @@ async function start() {
   goBtn.disabled = true;
   goBtn.textContent = '⏳ 翻译中…';
   const list = state.sentences.map((s) => s[state.src]);
+  $('#trProvider').textContent = '';
   try {
     await translateSentences(list, state.src, tgt, setTranslation);
+    if (lastProvider) $('#trProvider').textContent = `翻译服务：${lastProvider.name}`;
   } finally {
     goBtn.disabled = false;
     goBtn.textContent = '✨ 开始：分句 + 翻译';
@@ -605,7 +670,12 @@ const OCR_STATUS = {
 function getOcrWorker(lang) {
   if (!window.Tesseract) return Promise.reject(new Error('识别引擎未加载，请检查网络'));
   if (!ocrWorkers.has(lang)) {
+    // 识别引擎和模型都从本站 vendor/ 目录加载，不依赖 CDN
+    const base = new URL('vendor/tesseract/', location.href).href;
     const p = Tesseract.createWorker(lang.split('+'), 1, {
+      workerPath: base + 'worker.min.js',
+      corePath: base + 'core/',
+      langPath: base + 'lang',
       logger: (m) => ocrProgressHandler(m),
     }).catch((e) => { ocrWorkers.delete(lang); throw e; });
     ocrWorkers.set(lang, p);
@@ -727,14 +797,6 @@ async function showWord(word) {
     main.textContent = r.main;
     main.style.fontWeight = '600';
     body.appendChild(main);
-    r.dict.forEach((d) => {
-      const row = document.createElement('div');
-      const pos = document.createElement('span');
-      pos.className = 'pos';
-      pos.textContent = POS_ZH[d.pos] || d.pos;
-      row.append(pos, document.createTextNode(d.terms.join('；')));
-      body.appendChild(row);
-    });
   } catch {
     if (popWord === word) body.textContent = '查询失败，请检查网络';
   }

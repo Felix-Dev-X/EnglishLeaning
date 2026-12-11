@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#2f6fed" />
-  <!-- 不发送 Referer：在线语音接口会拒绝带 Referer 的请求 -->
+  <!-- 不发送 Referer：百度/有道发音接口会拒绝带其他网站 Referer 的请求 -->
   <meta name="referrer" content="no-referrer" />
   <title>英语朗读翻译</title>
   <link rel="stylesheet" href="style.css" />
@@ -113,6 +113,7 @@
     <section class="card" id="resultCard" hidden>
       <div class="result-head">
         <h2>中英对照</h2>
+        <span class="provider" id="trProvider"></span>
         <button class="link-btn" id="copyBtn">复制对照</button>
       </div>
       <p class="hint">点击英文单词可查看释义和发音；点击句子前的 🔊 从该句开始朗读英文。</p>
@@ -136,10 +137,10 @@
   <div class="toast" id="toast" hidden></div>
 
   <footer class="footer">
-    朗读优先用本机语音，微信等不支持时自动改用在线语音；拍照识别在本机浏览器中完成（Tesseract.js，支持中英文）；翻译需联网。
+    朗读优先用本机语音，微信等不支持时改用在线语音（百度/有道）；拍照识别在浏览器本地完成；翻译使用腾讯交互翻译 / MyMemory。
   </footer>
 
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="vendor/tesseract/tesseract.min.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

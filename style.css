@@ -184,6 +184,7 @@ textarea:focus { outline: 2px solid var(--primary-soft); border-color: var(--pri
 /* Sentences */
 .result-head { display: flex; justify-content: space-between; align-items: center; }
 .result-head h2 { margin: 0; font-size: 1.1rem; }
+.provider { margin-left: auto; margin-right: 8px; color: var(--muted); font-size: 0.75rem; }
 .sentences { list-style: none; padding: 0; margin: 0; }
 .sentence {
   display: flex;
